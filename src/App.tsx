@@ -1,11 +1,28 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { PlayingCard, type CardType } from './components/PlayingCard';
 import { sfx } from './audio/sfx';
+import {
+  ACHIEVEMENTS,
+  ACHIEVEMENTS_STORAGE_KEY,
+  loadUnlockedAchievements,
+  type Achievement,
+  type AchievementId,
+} from './game/achievements';
 import queenRunningImg from './assets/queen-running.jpg';
 import './App.css';
 
 type Screen = 'title' | 'game';
-type GamePhase = 'idle' | 'reveal' | 'shuffling' | 'pick' | 'revealing_pick' | 'result';
+type GameMode = 'classic' | 'million';
+type PowerUpType = 'slow_mo' | 'second_chance';
+type GamePhase =
+  | 'idle'
+  | 'reveal'
+  | 'shuffling'
+  | 'pick'
+  | 'revealing_pick'
+  | 'powerup_choice'
+  | 'result'
+  | 'million_win';
 
 interface CardState {
   id: number;
@@ -23,17 +40,22 @@ const INITIAL_CARDS: CardState[] = [
 
 const BEST_BANKROLL_KEY = 'ftq_best_bankroll';
 const STREAK_STORAGE_KEY = 'ftq_highest_streak';
+const MILLION_GOAL = 1_000_000;
 
 export function App() {
   const [screen, setScreen] = useState<Screen>('title');
+  const [gameMode, setGameMode] = useState<GameMode>('classic');
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [achievementsOpen, setAchievementsOpen] = useState<boolean>(false);
   const [phase, setPhase] = useState<GamePhase>('idle');
   const [cards, setCards] = useState<CardState[]>(INITIAL_CARDS);
   const [focusedSlot, setFocusedSlot] = useState<number>(1);
   const [wonRound, setWonRound] = useState<boolean | null>(null);
+  const [secondChanceNotice, setSecondChanceNotice] = useState<boolean>(false);
 
   // Money & streak state
   const [bankedMoney, setBankedMoney] = useState<number>(1);
+  const [dollarsRemaining, setDollarsRemaining] = useState<number>(MILLION_GOAL);
   const [bestBankroll, setBestBankroll] = useState<number>(() => {
     const saved = localStorage.getItem(BEST_BANKROLL_KEY);
     return saved ? parseInt(saved, 10) || 1 : 1;
@@ -45,28 +67,55 @@ export function App() {
   const [currentPot, setCurrentPot] = useState<number>(1);
   const [streakRound, setStreakRound] = useState<number>(1);
   const [currentStreak, setCurrentStreak] = useState<number>(0);
+  const [activePowerUp, setActivePowerUp] = useState<PowerUpType | null>(null);
   const [showLostOverlay, setShowLostOverlay] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
+
+  // Achievements state
+  const [unlockedAchievements, setUnlockedAchievements] = useState<AchievementId[]>(() =>
+    loadUnlockedAchievements()
+  );
+  const [toastAchievement, setToastAchievement] = useState<Achievement | null>(null);
 
   const isAnimatingRef = useRef(false);
   const pausedRef = useRef(false);
   const runIdRef = useRef(0);
   const cardsRef = useRef<CardState[]>(INITIAL_CARDS);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     cardsRef.current = cards;
   }, [cards]);
 
   useEffect(() => {
-    pausedRef.current = menuOpen;
-  }, [menuOpen]);
+    pausedRef.current = menuOpen || achievementsOpen;
+  }, [menuOpen, achievementsOpen]);
+
+  const unlockAchievement = useCallback((id: AchievementId) => {
+    setUnlockedAchievements((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      localStorage.setItem(ACHIEVEMENTS_STORAGE_KEY, JSON.stringify(next));
+      const found = ACHIEVEMENTS.find((a) => a.id === id);
+      if (found) {
+        setToastAchievement(found);
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = window.setTimeout(() => {
+          setToastAchievement(null);
+        }, 3200);
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (bankedMoney > bestBankroll) {
       setBestBankroll(bankedMoney);
       localStorage.setItem(BEST_BANKROLL_KEY, String(bankedMoney));
     }
-  }, [bankedMoney, bestBankroll]);
+    if (bankedMoney >= 10) unlockAchievement('ten_spot');
+    if (bankedMoney >= 100) unlockAchievement('high_roller');
+  }, [bankedMoney, bestBankroll, unlockAchievement]);
 
   useEffect(() => {
     localStorage.setItem(STREAK_STORAGE_KEY, String(highestStreak));
@@ -99,17 +148,22 @@ export function App() {
     });
   }, []);
 
-  // Speed scales slightly with streakRound
-  const swapDurationMs = Math.max(150, 340 - (streakRound - 1) * 32);
+  // Speed scales slightly with streakRound; Slow-Mo power-up slows shuffle by 50%
+  const baseSwapDurationMs = Math.max(150, 340 - (streakRound - 1) * 32);
+  const swapDurationMs =
+    gameMode === 'million' && activePowerUp === 'slow_mo'
+      ? Math.round(baseSwapDurationMs * 1.5)
+      : baseSwapDurationMs;
   const swapCount = Math.min(12, 5 + (streakRound - 1) * 2);
 
   const startRound = useCallback(
-    async (potAmount: number, roundNum: number, skipDeduct = false) => {
+    async (potAmount: number, roundNum: number, skipDeduct = false, consumeSlowMo = false) => {
       if (isAnimatingRef.current) return;
       isAnimatingRef.current = true;
       const runId = ++runIdRef.current;
 
       setWonRound(null);
+      setSecondChanceNotice(false);
       setCurrentPot(potAmount);
       setStreakRound(roundNum);
       if (roundNum === 1 && !skipDeduct) {
@@ -187,6 +241,10 @@ export function App() {
         }
       }
 
+      if (consumeSlowMo) {
+        setActivePowerUp(null);
+      }
+
       setFocusedSlot(1);
       setPhase('pick');
       isAnimatingRef.current = false;
@@ -196,15 +254,13 @@ export function App() {
 
   const handlePickSlot = useCallback(
     async (slot: number) => {
-      if (phase !== 'pick' || isAnimatingRef.current || menuOpen) return;
-      isAnimatingRef.current = true;
-      const runId = ++runIdRef.current;
+      if (phase !== 'pick' || isAnimatingRef.current || menuOpen || achievementsOpen) return;
 
       const pickedCard = cards.find((c) => c.slot === slot);
-      if (!pickedCard) {
-        isAnimatingRef.current = false;
-        return;
-      }
+      if (!pickedCard || pickedCard.faceUp) return;
+
+      isAnimatingRef.current = true;
+      const runId = ++runIdRef.current;
 
       // Flip picked card first for 0.4s suspense
       setPhase('revealing_pick');
@@ -218,23 +274,46 @@ export function App() {
         return;
       }
 
+      // Second Chance Power-Up check (Million Dollar Run only)
+      if (
+        pickedCard.type !== 'queen' &&
+        gameMode === 'million' &&
+        activePowerUp === 'second_chance'
+      ) {
+        setActivePowerUp(null);
+        setSecondChanceNotice(true);
+        sfx.playSwap();
+        setPhase('pick');
+        isAnimatingRef.current = false;
+        return;
+      }
+
       // Reveal remaining two cards
       sfx.playFlip();
       setCards((prev) => prev.map((c) => ({ ...c, faceUp: true })));
-      setPhase('result');
 
       if (pickedCard.type === 'queen') {
+        const nextStreak = currentStreak + 1;
         setWonRound(true);
-        setCurrentStreak((prev) => {
-          const next = prev + 1;
-          setHighestStreak((best) => Math.max(best, next));
-          return next;
-        });
+        setCurrentStreak(nextStreak);
+        setHighestStreak((best) => Math.max(best, nextStreak));
         sfx.playWin();
+
+        unlockAchievement('first_win');
+        if (nextStreak >= 3) unlockAchievement('hot_streak');
+        if (nextStreak >= 5) unlockAchievement('unstoppable');
+
+        if (gameMode === 'million' && nextStreak % 3 === 0) {
+          setPhase('powerup_choice');
+        } else {
+          setPhase('result');
+        }
       } else {
         setWonRound(false);
         setCurrentStreak(0);
+        setActivePowerUp(null);
         sfx.playLose();
+        setPhase('result');
 
         if (bankedMoney <= 0) {
           setShowLostOverlay(true);
@@ -250,30 +329,67 @@ export function App() {
 
       isAnimatingRef.current = false;
     },
-    [phase, cards, bankedMoney, menuOpen, wait]
+    [
+      phase,
+      cards,
+      bankedMoney,
+      menuOpen,
+      achievementsOpen,
+      wait,
+      gameMode,
+      activePowerUp,
+      currentStreak,
+      unlockAchievement,
+    ]
   );
 
   const handleDoubleOrNothing = useCallback(() => {
-    startRound(currentPot * 2, streakRound + 1);
-  }, [startRound, currentPot, streakRound]);
+    startRound(currentPot * 2, streakRound + 1, false, activePowerUp === 'slow_mo');
+  }, [startRound, currentPot, streakRound, activePowerUp]);
 
   const handleKeepWinnings = useCallback(() => {
     sfx.playCashOut();
     setBankedMoney((prev) => prev + currentPot - 1);
-    startRound(1, 1, true);
-  }, [startRound, currentPot]);
+
+    if (gameMode === 'million') {
+      const nextRemaining = Math.max(0, dollarsRemaining - currentPot);
+      setDollarsRemaining(nextRemaining);
+      if (nextRemaining === 0) {
+        setPhase('million_win');
+        return;
+      }
+    }
+
+    startRound(1, 1, true, activePowerUp === 'slow_mo');
+  }, [startRound, currentPot, gameMode, dollarsRemaining, activePowerUp]);
+
+  const handleChoosePowerUp = useCallback(
+    (powerUp: PowerUpType) => {
+      sfx.playCashOut();
+      unlockAchievement('power_player');
+      setActivePowerUp(powerUp);
+      // Trade current pot for Power-Up and start next round at $1 while keeping streak alive
+      startRound(1, streakRound + 1, true, powerUp === 'slow_mo');
+    },
+    [startRound, streakRound, unlockAchievement]
+  );
 
   const handlePlayAgain = useCallback(() => {
-    startRound(1, 1);
-  }, [startRound]);
+    startRound(1, 1, false, activePowerUp === 'slow_mo');
+  }, [startRound, activePowerUp]);
 
-  const handleStartGame = useCallback(() => {
+  const handleStartGame = useCallback((mode: GameMode) => {
+    setGameMode(mode);
     setBankedMoney(1);
+    setDollarsRemaining(MILLION_GOAL);
     setCurrentStreak(0);
+    setActivePowerUp(null);
+    setSecondChanceNotice(false);
     setScreen('game');
     setPhase('idle');
     setCards(INITIAL_CARDS);
     setMenuOpen(false);
+    setAchievementsOpen(false);
   }, []);
 
   const handleReturnToTitle = useCallback(() => {
@@ -281,7 +397,10 @@ export function App() {
     isAnimatingRef.current = false;
     setShowLostOverlay(false);
     setCurrentStreak(0);
+    setActivePowerUp(null);
+    setSecondChanceNotice(false);
     setMenuOpen(false);
+    setAchievementsOpen(false);
     setPhase('idle');
     setWonRound(null);
     setCards(INITIAL_CARDS);
@@ -291,15 +410,22 @@ export function App() {
   // Keyboard navigation & shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (screen === 'title') {
-        if (e.key === 'e' || e.key === 'E' || e.key === 'Enter' || e.key === ' ') {
+      if (achievementsOpen) {
+        if (e.key === 'Escape') {
           e.preventDefault();
-          handleStartGame();
+          setAchievementsOpen(false);
         }
         return;
       }
 
-      // Toggle pause menu with P (or Escape when menu is open or not on win-result)
+      if (screen === 'title') {
+        if (e.key === 'e' || e.key === 'E' || e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleStartGame('classic');
+        }
+        return;
+      }
+
       if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         setMenuOpen((prev) => !prev);
@@ -317,7 +443,7 @@ export function App() {
       if (phase === 'idle') {
         if (e.key === 'e' || e.key === 'E' || e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          startRound(1, 1);
+          startRound(1, 1, false, activePowerUp === 'slow_mo');
         }
         return;
       }
@@ -356,9 +482,11 @@ export function App() {
   }, [
     screen,
     menuOpen,
+    achievementsOpen,
     phase,
     focusedSlot,
     wonRound,
+    activePowerUp,
     handleStartGame,
     startRound,
     handlePickSlot,
@@ -380,10 +508,16 @@ export function App() {
             <span>{menuOpen ? '▶' : '⏸'}</span>
             <span>Menu</span>
           </button>
+
+          {gameMode === 'million' && activePowerUp && (
+            <div className="powerup-hud-pill" title="Active Power-Up">
+              <span>{activePowerUp === 'slow_mo' ? '🐢 Slow-Mo' : '🛡️ 2nd Chance'}</span>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Top-right Money & Streak HUD (visible in game) */}
+      {/* Top-right Money, Streak & Million Dollar Remaining HUD (visible in game) */}
       {screen === 'game' && (
         <header className="hud-top-right">
           <div className="streak-badge" title="Current Win Streak">
@@ -394,6 +528,17 @@ export function App() {
             <span className="dollar-sign">$</span>
             <span className="money-amount">{bankedMoney}</span>
           </div>
+          {gameMode === 'million' && (
+            <div
+              className="remaining-badge"
+              title="Dollars Remaining to $1,000,000"
+              aria-label={`Dollars remaining: $${dollarsRemaining.toLocaleString()}`}
+            >
+              <span className="remaining-label">Left</span>
+              <span className="dollar-sign">$</span>
+              <span className="money-amount">{dollarsRemaining.toLocaleString()}</span>
+            </div>
+          )}
         </header>
       )}
 
@@ -419,10 +564,27 @@ export function App() {
             />
           </div>
 
-          <div className="actions-area">
-            <button className="btn-weathered btn-light title-start-btn" onClick={handleStartGame}>
-              Start Game
-              <span className="btn-keycap">E</span>
+          <div className="actions-area title-actions">
+            <div className="title-mode-buttons">
+              <button
+                className="btn-weathered btn-light title-start-btn"
+                onClick={() => handleStartGame('classic')}
+              >
+                Classic
+                <span className="btn-keycap">E</span>
+              </button>
+              <button
+                className="btn-weathered btn-gold title-start-btn"
+                onClick={() => handleStartGame('million')}
+              >
+                Million Dollar Run
+              </button>
+            </div>
+            <button
+              className="btn-weathered btn-dark achievements-open-btn"
+              onClick={() => setAchievementsOpen(true)}
+            >
+              🏆 Achievements ({unlockedAchievements.length}/{ACHIEVEMENTS.length})
             </button>
           </div>
         </main>
@@ -431,18 +593,29 @@ export function App() {
         <main className="stage">
           {/* Status Heading */}
           <div className="status-area">
-            {phase === 'idle' && <h1 className="status-title">Ready to Play</h1>}
+            {phase === 'idle' && (
+              <h1 className="status-title">
+                {gameMode === 'million' ? 'Million Dollar Run' : 'Classic Mode'}
+              </h1>
+            )}
             {phase === 'reveal' && <h1 className="status-title subtle">Watch the Queen…</h1>}
             {phase === 'shuffling' && <h1 className="status-title subtle">Shuffling…</h1>}
             {(phase === 'pick' || phase === 'revealing_pick') && (
               <h1 className="status-title subtle">
-                Pick the Queen <span className="pot-pill">Pot: ${currentPot}</span>
+                {secondChanceNotice ? 'Second Chance! Pick again' : 'Pick the Queen'}{' '}
+                <span className="pot-pill">Pot: ${currentPot}</span>
               </h1>
+            )}
+            {phase === 'powerup_choice' && (
+              <h1 className="status-title won">3-Streak! Choose a Power-Up</h1>
             )}
             {phase === 'result' && (
               <h1 className={`status-title ${wonRound ? 'won' : 'lost'}`}>
                 {wonRound ? 'You won' : 'You lost'}
               </h1>
+            )}
+            {phase === 'million_win' && (
+              <h1 className="status-title won">🏆 $1,000,000 Complete!</h1>
             )}
           </div>
 
@@ -454,7 +627,7 @@ export function App() {
                 type={card.type}
                 faceUp={card.faceUp}
                 isFocused={focusedSlot === card.slot}
-                canPick={phase === 'pick' && !menuOpen}
+                canPick={phase === 'pick' && !menuOpen && !achievementsOpen && !card.faceUp}
                 isSwapping={phase === 'shuffling' && card.arcY !== 0}
                 slotIndex={card.slot}
                 arcY={card.arcY}
@@ -468,10 +641,30 @@ export function App() {
           {/* Action Buttons */}
           <div className="actions-area">
             {phase === 'idle' && (
-              <button className="btn-weathered btn-light" onClick={() => startRound(1, 1)}>
+              <button
+                className="btn-weathered btn-light"
+                onClick={() => startRound(1, 1, false, activePowerUp === 'slow_mo')}
+              >
                 Bet <span className="btn-dollar">$</span>1
                 <span className="btn-keycap">E</span>
               </button>
+            )}
+
+            {phase === 'powerup_choice' && (
+              <div className="result-buttons">
+                <button
+                  className="btn-weathered btn-light"
+                  onClick={() => handleChoosePowerUp('slow_mo')}
+                >
+                  🐢 Slow-Mo Shuffle
+                </button>
+                <button
+                  className="btn-weathered btn-dark"
+                  onClick={() => handleChoosePowerUp('second_chance')}
+                >
+                  🛡️ Second Chance
+                </button>
+              </div>
             )}
 
             {phase === 'result' && wonRound && (
@@ -495,8 +688,27 @@ export function App() {
                 </button>
               </div>
             )}
+
+            {phase === 'million_win' && (
+              <div className="result-buttons">
+                <button className="btn-weathered btn-gold" onClick={handleReturnToTitle}>
+                  Return to Title
+                </button>
+              </div>
+            )}
           </div>
         </main>
+      )}
+
+      {/* Achievement Toast */}
+      {toastAchievement && (
+        <div className="achievement-toast" role="status">
+          <span className="toast-icon">{toastAchievement.icon}</span>
+          <div>
+            <div className="toast-label">Achievement Unlocked</div>
+            <div className="toast-title">{toastAchievement.title}</div>
+          </div>
+        </div>
       )}
 
       {/* Large "Busted! Out of money." Bust Overlay */}
@@ -518,10 +730,50 @@ export function App() {
               <button className="btn-weathered btn-dark menu-item-btn" onClick={toggleMute}>
                 {muted ? '🔇 Sound: Off' : '🔊 Sound: On'}
               </button>
+              <button
+                className="btn-weathered btn-dark menu-item-btn"
+                onClick={() => setAchievementsOpen(true)}
+              >
+                🏆 Achievements ({unlockedAchievements.length}/{ACHIEVEMENTS.length})
+              </button>
               <button className="btn-weathered btn-dark menu-item-btn" onClick={handleReturnToTitle}>
                 Return to Title
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Achievements Modal */}
+      {achievementsOpen && (
+        <div className="menu-overlay" role="dialog" aria-modal="true" aria-label="Achievements">
+          <div className="menu-panel achievements-panel">
+            <h2 className="menu-title">
+              🏆 Achievements ({unlockedAchievements.length}/{ACHIEVEMENTS.length})
+            </h2>
+            <div className="achievements-list">
+              {ACHIEVEMENTS.map((ach) => {
+                const unlocked = unlockedAchievements.includes(ach.id);
+                return (
+                  <div
+                    key={ach.id}
+                    className={`achievement-row ${unlocked ? 'is-unlocked' : 'is-locked'}`}
+                  >
+                    <span className="achievement-icon">{unlocked ? ach.icon : '🔒'}</span>
+                    <div className="achievement-info">
+                      <div className="achievement-name">{ach.title}</div>
+                      <div className="achievement-desc">{ach.description}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              className="btn-weathered btn-light menu-item-btn"
+              onClick={() => setAchievementsOpen(false)}
+            >
+              Close
+            </button>
           </div>
         </div>
       )}
