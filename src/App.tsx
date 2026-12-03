@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { PlayingCard, type CardType } from './components/PlayingCard';
+import { HamburgerIcon } from './components/Icons';
 import { sfx } from './audio/sfx';
 import {
   ACHIEVEMENTS,
@@ -542,6 +543,22 @@ export function App() {
 
   return (
     <div className="game-table">
+      {/* Title Screen Top-Right Sound Control */}
+      {screen === 'title' && (
+        <header className="hud-bar title-hud-bar">
+          <div className="hud-right">
+            <button
+              className="menu-btn sound-toggle-btn"
+              onClick={toggleMute}
+              aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+              title={muted ? 'Sound: Off' : 'Sound: On'}
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          </div>
+        </header>
+      )}
+
       {/* Responsive Top HUD Bar (visible in game) */}
       {screen === 'game' && (
         <header className="hud-bar">
@@ -551,8 +568,7 @@ export function App() {
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-label={menuOpen ? 'Resume game' : 'Open menu'}
             >
-              <span>{menuOpen ? '▶' : '⏸'}</span>
-              <span>Menu</span>
+              <HamburgerIcon size={18} />
             </button>
 
             {gameMode === 'million' && activePowerUp && (
@@ -563,10 +579,12 @@ export function App() {
           </div>
 
           <div className="hud-right">
-            <div className="streak-badge" title="Current Win Streak">
-              <span>🔥</span>
-              <span>{currentStreak}</span>
-            </div>
+            {currentStreak > 0 && (
+              <div className="streak-badge" title="Current Win Streak">
+                <span>🔥</span>
+                <span>{currentStreak}</span>
+              </div>
+            )}
             <div className="money-badge" aria-label={`Banked money: $${bankedMoney}`}>
               <span className="dollar-sign">$</span>
               <span className="money-amount">{bankedMoney}</span>
@@ -615,7 +633,6 @@ export function App() {
                 onClick={() => handleStartGame('classic')}
               >
                 Classic
-                <span className="btn-keycap">E</span>
               </button>
               <button
                 className="btn-weathered btn-gold title-start-btn"
