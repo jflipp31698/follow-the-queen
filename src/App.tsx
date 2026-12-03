@@ -42,6 +42,14 @@ const BEST_BANKROLL_KEY = 'ftq_best_bankroll';
 const STREAK_STORAGE_KEY = 'ftq_highest_streak';
 const MILLION_GOAL = 1_000_000;
 
+const CONFETTI_PIECES = Array.from({ length: 48 }, (_, i) => ({
+  id: i,
+  left: `${(i * 37) % 100}%`,
+  delay: `${(i % 12) * 0.14}s`,
+  duration: `${2.2 + (i % 5) * 0.35}s`,
+  color: ['#facc15', '#22c55e', '#ef4444', '#f8fafc', '#fde047'][i % 5],
+}));
+
 export function App() {
   const [screen, setScreen] = useState<Screen>('title');
   const [gameMode, setGameMode] = useState<GameMode>('classic');
@@ -55,6 +63,7 @@ export function App() {
 
   // Money & streak state
   const [bankedMoney, setBankedMoney] = useState<number>(1);
+  const [betAmount, setBetAmount] = useState<number>(1);
   const [dollarsRemaining, setDollarsRemaining] = useState<number>(MILLION_GOAL);
   const [bestBankroll, setBestBankroll] = useState<number>(() => {
     const saved = localStorage.getItem(BEST_BANKROLL_KEY);
@@ -157,17 +166,26 @@ export function App() {
   const swapCount = Math.min(12, 5 + (streakRound - 1) * 2);
 
   const startRound = useCallback(
-    async (potAmount: number, roundNum: number, skipDeduct = false, consumeSlowMo = false) => {
+    async (
+      wagerOrPot: number,
+      roundNum: number,
+      skipDeduct = false,
+      consumeSlowMo = false
+    ) => {
       if (isAnimatingRef.current) return;
       isAnimatingRef.current = true;
       const runId = ++runIdRef.current;
 
+      // On round 1, wagerOrPot is the bet placed; winning pays 2x the wager.
+      // On Double or Nothing (roundNum > 1), wagerOrPot is already the doubled payout.
+      const payoutPot = roundNum === 1 ? wagerOrPot * 2 : wagerOrPot;
+
       setWonRound(null);
       setSecondChanceNotice(false);
-      setCurrentPot(potAmount);
+      setCurrentPot(payoutPot);
       setStreakRound(roundNum);
       if (roundNum === 1 && !skipDeduct) {
-        if (bankedMoney - 1 < 0) {
+        if (bankedMoney - wagerOrPot < 0) {
           isAnimatingRef.current = false;
           setPhase('idle');
           setWonRound(null);
@@ -175,7 +193,7 @@ export function App() {
           setScreen('title');
           return;
         }
-        setBankedMoney((prev) => prev - 1);
+        setBankedMoney((prev) => prev - wagerOrPot);
       }
 
       // Keep cards in their previous positions, just ensure they are face-up
@@ -349,38 +367,61 @@ export function App() {
 
   const handleKeepWinnings = useCallback(() => {
     sfx.playCashOut();
-    setBankedMoney((prev) => prev + currentPot - 1);
 
     if (gameMode === 'million') {
+      const nextBanked = bankedMoney + currentPot;
+      setBankedMoney(nextBanked);
       const nextRemaining = Math.max(0, dollarsRemaining - currentPot);
       setDollarsRemaining(nextRemaining);
+
       if (nextRemaining === 0) {
+        sfx.playWin();
         setPhase('million_win');
         return;
       }
+
+      setBetAmount((prev) => Math.max(1, Math.min(prev, nextBanked)));
+      setWonRound(null);
+      setStreakRound(1);
+      setPhase('idle');
+      return;
     }
 
+    setBankedMoney((prev) => prev + currentPot - 1);
     startRound(1, 1, true, activePowerUp === 'slow_mo');
-  }, [startRound, currentPot, gameMode, dollarsRemaining, activePowerUp]);
+  }, [startRound, currentPot, gameMode, bankedMoney, dollarsRemaining, activePowerUp]);
 
   const handleChoosePowerUp = useCallback(
     (powerUp: PowerUpType) => {
       sfx.playCashOut();
       unlockAchievement('power_player');
       setActivePowerUp(powerUp);
-      // Trade current pot for Power-Up and start next round at $1 while keeping streak alive
-      startRound(1, streakRound + 1, true, powerUp === 'slow_mo');
+      // Ensure at least $1 in bank if player went All-In on the 3-streak round
+      const nextBanked = Math.max(1, bankedMoney);
+      setBankedMoney(nextBanked);
+      setBetAmount((prev) => Math.max(1, Math.min(prev, nextBanked)));
+      setWonRound(null);
+      setStreakRound(1);
+      setPhase('idle');
     },
-    [startRound, streakRound, unlockAchievement]
+    [bankedMoney, unlockAchievement]
   );
 
   const handlePlayAgain = useCallback(() => {
+    if (gameMode === 'million') {
+      setBetAmount((prev) => Math.max(1, Math.min(prev, Math.max(1, bankedMoney))));
+      setWonRound(null);
+      setStreakRound(1);
+      setPhase('idle');
+      return;
+    }
     startRound(1, 1, false, activePowerUp === 'slow_mo');
-  }, [startRound, activePowerUp]);
+  }, [gameMode, bankedMoney, startRound, activePowerUp]);
 
   const handleStartGame = useCallback((mode: GameMode) => {
     setGameMode(mode);
     setBankedMoney(1);
+    setBetAmount(1);
     setDollarsRemaining(MILLION_GOAL);
     setCurrentStreak(0);
     setActivePowerUp(null);
@@ -443,7 +484,8 @@ export function App() {
       if (phase === 'idle') {
         if (e.key === 'e' || e.key === 'E' || e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          startRound(1, 1, false, activePowerUp === 'slow_mo');
+          const wager = gameMode === 'million' ? Math.max(1, Math.min(betAmount, bankedMoney)) : 1;
+          startRound(wager, 1, false, activePowerUp === 'slow_mo');
         }
         return;
       }
@@ -487,6 +529,9 @@ export function App() {
     focusedSlot,
     wonRound,
     activePowerUp,
+    gameMode,
+    betAmount,
+    bankedMoney,
     handleStartGame,
     startRound,
     handlePickSlot,
@@ -534,7 +579,7 @@ export function App() {
               title="Dollars Remaining to $1,000,000"
               aria-label={`Dollars remaining: $${dollarsRemaining.toLocaleString()}`}
             >
-              <span className="remaining-label">Left</span>
+              <span className="remaining-label">Remaining:</span>
               <span className="dollar-sign">$</span>
               <span className="money-amount">{dollarsRemaining.toLocaleString()}</span>
             </div>
@@ -640,14 +685,59 @@ export function App() {
 
           {/* Action Buttons */}
           <div className="actions-area">
-            {phase === 'idle' && (
+            {phase === 'idle' && gameMode === 'classic' && (
               <button
                 className="btn-weathered btn-light"
-                onClick={() => startRound(1, 1, false, activePowerUp === 'slow_mo')}
+                onClick={() => startRound(1, 1, false, false)}
               >
                 Bet <span className="btn-dollar">$</span>1
                 <span className="btn-keycap">E</span>
               </button>
+            )}
+
+            {phase === 'idle' && gameMode === 'million' && (
+              <div className="bet-controls">
+                {bankedMoney > 1 && (
+                  <div className="bet-slider-row">
+                    <span className="bet-bound">$1</span>
+                    <input
+                      type="range"
+                      className="bet-slider"
+                      min={1}
+                      max={bankedMoney}
+                      value={Math.max(1, Math.min(betAmount, bankedMoney))}
+                      onChange={(e) => setBetAmount(Number(e.target.value))}
+                      aria-label="Bet amount"
+                    />
+                    <span className="bet-bound">${bankedMoney.toLocaleString()}</span>
+                  </div>
+                )}
+                <div className="result-buttons">
+                  <button
+                    className="btn-weathered btn-light"
+                    onClick={() => {
+                      const wager = Math.max(1, Math.min(betAmount, bankedMoney));
+                      startRound(wager, 1, false, activePowerUp === 'slow_mo');
+                    }}
+                  >
+                    Bet <span className="btn-dollar">$</span>
+                    {Math.max(1, Math.min(betAmount, bankedMoney)).toLocaleString()}
+                    <span className="btn-keycap">E</span>
+                  </button>
+                  {bankedMoney > 1 && (
+                    <button
+                      className="btn-weathered btn-gold"
+                      onClick={() => {
+                        setBetAmount(bankedMoney);
+                        startRound(bankedMoney, 1, false, activePowerUp === 'slow_mo');
+                      }}
+                    >
+                      All-In (<span className="btn-dollar">$</span>
+                      {bankedMoney.toLocaleString()})
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             {phase === 'powerup_choice' && (
@@ -683,7 +773,7 @@ export function App() {
             {phase === 'result' && !wonRound && (
               <div className="result-buttons">
                 <button className="btn-weathered btn-light" onClick={handlePlayAgain}>
-                  Play Again (<span className="btn-dollar">$</span>1)
+                  {gameMode === 'million' ? 'Next Bet' : 'Play Again ($1)'}
                   <span className="btn-keycap">E</span>
                 </button>
               </div>
@@ -698,6 +788,24 @@ export function App() {
             )}
           </div>
         </main>
+      )}
+
+      {/* Celebratory $1,000,000 Confetti Burst */}
+      {phase === 'million_win' && (
+        <div className="confetti-layer" aria-hidden="true">
+          {CONFETTI_PIECES.map((p) => (
+            <span
+              key={p.id}
+              className="confetti-piece"
+              style={{
+                left: p.left,
+                animationDelay: p.delay,
+                animationDuration: p.duration,
+                backgroundColor: p.color,
+              }}
+            />
+          ))}
+        </div>
       )}
 
       {/* Achievement Toast */}
