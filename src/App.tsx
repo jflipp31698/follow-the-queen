@@ -542,48 +542,47 @@ export function App() {
 
   return (
     <div className="game-table">
-      {/* Top-left Menu Button (visible in game) */}
+      {/* Responsive Top HUD Bar (visible in game) */}
       {screen === 'game' && (
-        <div className="hud-top-left">
-          <button
-            className="menu-btn"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-label={menuOpen ? 'Resume game' : 'Open menu'}
-          >
-            <span>{menuOpen ? '▶' : '⏸'}</span>
-            <span>Menu</span>
-          </button>
-
-          {gameMode === 'million' && activePowerUp && (
-            <div className="powerup-hud-pill" title="Active Power-Up">
-              <span>{activePowerUp === 'slow_mo' ? '🐢 Slow-Mo' : '🛡️ 2nd Chance'}</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Top-right Money, Streak & Million Dollar Remaining HUD (visible in game) */}
-      {screen === 'game' && (
-        <header className="hud-top-right">
-          <div className="streak-badge" title="Current Win Streak">
-            <span>🔥</span>
-            <span>{currentStreak}</span>
-          </div>
-          <div className="money-badge" aria-label={`Banked money: $${bankedMoney}`}>
-            <span className="dollar-sign">$</span>
-            <span className="money-amount">{bankedMoney}</span>
-          </div>
-          {gameMode === 'million' && (
-            <div
-              className="remaining-badge"
-              title="Dollars Remaining to $1,000,000"
-              aria-label={`Dollars remaining: $${dollarsRemaining.toLocaleString()}`}
+        <header className="hud-bar">
+          <div className="hud-left">
+            <button
+              className="menu-btn"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-label={menuOpen ? 'Resume game' : 'Open menu'}
             >
-              <span className="remaining-label">Remaining:</span>
-              <span className="dollar-sign">$</span>
-              <span className="money-amount">{dollarsRemaining.toLocaleString()}</span>
+              <span>{menuOpen ? '▶' : '⏸'}</span>
+              <span>Menu</span>
+            </button>
+
+            {gameMode === 'million' && activePowerUp && (
+              <div className="powerup-hud-pill" title="Active Power-Up">
+                <span>{activePowerUp === 'slow_mo' ? '🐢 Slow-Mo' : '🛡️ 2nd Chance'}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="hud-right">
+            <div className="streak-badge" title="Current Win Streak">
+              <span>🔥</span>
+              <span>{currentStreak}</span>
             </div>
-          )}
+            <div className="money-badge" aria-label={`Banked money: $${bankedMoney}`}>
+              <span className="dollar-sign">$</span>
+              <span className="money-amount">{bankedMoney}</span>
+            </div>
+            {gameMode === 'million' && (
+              <div
+                className="remaining-badge"
+                title="Dollars Remaining to $1,000,000"
+                aria-label={`Dollars remaining: $${dollarsRemaining.toLocaleString()}`}
+              >
+                <span className="remaining-label">Remaining:</span>
+                <span className="dollar-sign">$</span>
+                <span className="money-amount">{dollarsRemaining.toLocaleString()}</span>
+              </div>
+            )}
+          </div>
         </header>
       )}
 

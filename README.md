@@ -1,4 +1,4 @@
-# Follow the Queen (v1.2.0)
+# Follow the Queen (v1.3.0)
 
 A fast-paced visual tracking web game inspired by Three-Card Monte. Watch the **Queen of Hearts** among **two black Jokers**, track her through pure 2-card swaps, and risk your pot on **Double or Nothing**—or **Keep Winnings** before you bust.
 
@@ -24,6 +24,7 @@ Version plans are organized in [docs/plans/](docs/plans/):
 - [v1.0.0](docs/plans/v1.0.0/PLAN.md)
 - [v1.1.0](docs/plans/v1.1.0/PLAN.md)
 - [v1.2.0](docs/plans/v1.2.0/PLAN.md)
+- [v1.3.0](docs/plans/v1.3.0/PLAN.md)
 
 ## Getting Started
 ```bash
